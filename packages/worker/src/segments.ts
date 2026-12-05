@@ -131,6 +131,13 @@ export const SEGMENT_TIMEOUT_MS = 120_000;
  *  fallback too. */
 export const ASSEMBLE_TIMEOUT_MS = 1_800_000;
 
+// Every ffmpeg/ffprobe call here and in compile.ts passes
+// `killSignal: "SIGKILL"` with its timeout. execFile's default SIGTERM is
+// ignored by an ffmpeg whose filter graph has wedged, and the promise only
+// settles once the process exits — so a hung ffmpeg held its job (and the
+// worker's only job slot) forever. On 2026-12-05 one session did that to
+// both replicas for 1.5 h while 46 compiles queued behind it.
+
 /** Every x264 key in one string: a second `-x264-params` replaces the first
  *  instead of merging, so splitting these up silently drops `open-gop=0`.
  *  colorprim/transfer are here because `-color_primaries`/`-color_trc` never
@@ -263,7 +270,7 @@ export async function probeFps(filePath: string): Promise<number> {
         "-of", "csv=p=0",
         filePath,
       ],
-      { timeout: 30_000 },
+      { timeout: 30_000, killSignal: "SIGKILL" },
     );
     const [num, den] = stdout.trim().split("/").map(Number);
     const fps = Math.round(num / (den || 1));
@@ -306,7 +313,7 @@ export async function probeFrameCount(
       "-of", "csv=p=0",
       filePath,
     ],
-    { timeout: 30_000 },
+    { timeout: 30_000, killSignal: "SIGKILL" },
   );
   return parseInt(stdout.trim(), 10);
 }
@@ -368,7 +375,7 @@ export async function buildSegment(
         "-y",
         segmentPath,
       ],
-      { timeout: SEGMENT_TIMEOUT_MS },
+      { timeout: SEGMENT_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
   } else {
     const frames = await probeFrameCount(unitPath, inputArgs);
@@ -394,7 +401,7 @@ export async function buildSegment(
         "-y",
         segmentPath,
       ],
-      { timeout: SEGMENT_TIMEOUT_MS },
+      { timeout: SEGMENT_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
   }
 
@@ -529,7 +536,7 @@ export async function probeDimensions(
                 "-of", "json",
                 filePath,
             ],
-            { timeout: 10_000 },
+            { timeout: 10_000, killSignal: "SIGKILL" },
         );
         const data = JSON.parse(stdout) as {
             streams?: Array<{
@@ -638,7 +645,7 @@ export async function cutVideoToKeptRanges(
             "-y",
             rangePath,
           ],
-          { timeout: ASSEMBLE_TIMEOUT_MS },
+          { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
         );
         rangePaths.push(rangePath);
       }
@@ -665,7 +672,7 @@ export async function cutVideoToKeptRanges(
           "-y",
           editedPath,
         ],
-        { timeout: ASSEMBLE_TIMEOUT_MS },
+        { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
       );
       // The copy path must be frame-EXACT — that's the whole point.
       await verify("Edited MP4 (copy)", 0);
@@ -715,18 +722,26 @@ export async function cutVideoToKeptRanges(
         "-y",
         editedPath,
       ],
-      { timeout: ASSEMBLE_TIMEOUT_MS },
+      { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
   } else {
     // Probe video dimensions to compute pixel coordinates
     const { width: vidW, height: vidH } = await probeDimensions(originalPath);
 
-    // Build FFmpeg filter graph to overlay pixelated boxes
-    const filterParts: string[] = [];
-    let currentIn = "0:v";
+    // Pixelate the whole frame once (16px blocks, nearest-neighbour both
+    // ways), paint every mask's box into one grayscale alpha plane with
+    // `drawbox` (each box timed by frame index), and composite the
+    // pixelated frame through that alpha onto the original.
+    //
+    // NOT one split→crop→overlay per mask: ffmpeg livelocks on a chain of
+    // 19 or more of those (no frame ever reaches the encoder, one core spins
+    // at 100%, and SIGTERM is ignored). A user with 36 masks wedged both
+    // workers that way. This graph has two multi-input filters however many
+    // masks there are.
+    const pixW = Math.max(2, Math.floor(vidW / 16 / 2) * 2);
+    const pixH = Math.max(2, Math.floor(vidH / 16 / 2) * 2);
 
-    for (let i = 0; i < masks.length; i++) {
-      const m = masks[i];
+    const boxes = masks.map((m) => {
       const rawX = Math.round(m.x * vidW);
       const rawY = Math.round(m.y * vidH);
       const rawW = Math.round(m.width * vidW);
@@ -737,22 +752,19 @@ export async function cutVideoToKeptRanges(
       const W = Math.max(2, Math.min((vidW - X) & ~1, rawW & ~1));
       const H = Math.max(2, Math.min((vidH - Y) & ~1, rawH & ~1));
 
-      // Scale down 16x and scale back up with nearest-neighbor to pixelate
-      const downW = Math.max(2, Math.floor(W / 16 / 2) * 2);
-      const downH = Math.max(2, Math.floor(H / 16 / 2) * 2);
+      return `drawbox=x=${X}:y=${Y}:w=${W}:h=${H}:color=white:t=fill:enable='gte(n\\,${m.startSec * fps - 0.03})*lte(n\\,${m.endSec * fps + 0.03})'`;
+    });
 
-      const outTag = `v_mask_${i}`;
-      filterParts.push(
-        `[${currentIn}]split=2[m_base_${i}][m_crop_${i}]`,
-        `[m_crop_${i}]crop=${W}:${H}:${X}:${Y},scale=${downW}:${downH}:flags=neighbor,scale=${W}:${H}:flags=neighbor[m_pix_${i}]`,
-        `[m_base_${i}][m_pix_${i}]overlay=${X}:${Y}:enable='gte(n\\,${m.startSec * fps - 0.03})*lte(n\\,${m.endSec * fps + 0.03})'[${outTag}]`,
-      );
-      currentIn = outTag;
-    }
-
-    filterParts.push(
-      `[${currentIn}]select='${keepExpr}',setpts=N/(${fps}*TB)[vout]`,
-    );
+    const filterParts = [
+      `[0:v]split=3[m_base][m_pix][m_alpha]`,
+      `[m_pix]scale=${pixW}:${pixH}:flags=neighbor,scale=${vidW}:${vidH}:flags=neighbor[m_pixfull]`,
+      // Start from an all-black (fully transparent) plane the size and
+      // timing of the input, so frame indices line up with [m_base].
+      `[m_alpha]format=gray,drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill,${boxes.join(",")}[m_mask]`,
+      `[m_pixfull][m_mask]alphamerge[m_boxes]`,
+      `[m_base][m_boxes]overlay=0:0[v_masked]`,
+      `[v_masked]select='${keepExpr}',setpts=N/(${fps}*TB)[vout]`,
+    ];
 
     await execFileAsync(
       "ffmpeg",
@@ -774,7 +786,7 @@ export async function cutVideoToKeptRanges(
         "-y",
         editedPath,
       ],
-      { timeout: ASSEMBLE_TIMEOUT_MS },
+      { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
   }
   await verify("Edited MP4 (re-encoded)", 1);

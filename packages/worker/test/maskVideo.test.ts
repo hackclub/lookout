@@ -258,6 +258,37 @@ describe.skipIf(!ffmpegAvailable)("maskVideo with cutVideoToKeptRanges", () => {
     expect(pixelationUniformity(editFrame, masks[1])).toBeGreaterThan(0.85);
   }, 120_000);
 
+  it("finishes with dozens of masks", async () => {
+    // The old graph chained one split→overlay per mask, and ffmpeg livelocks
+    // at 19+ of those: no frame out, SIGTERM ignored, the worker wedged.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lookout-mask-many-"));
+    const masks: VideoMask[] = Array.from({ length: 24 }, (_, i) => ({
+      startSec: (i % UNITS) + 0.1,
+      endSec: (i % UNITS) + 0.9,
+      x: (i % 6) * 0.16,
+      y: Math.floor(i / 6) * 0.24,
+      width: 0.14,
+      height: 0.2,
+    }));
+
+    const edited = await cutVideoToKeptRanges(
+      dir,
+      originalPath,
+      [{ start: 0, end: UNITS }],
+      true,
+      masks,
+    );
+
+    expect(await probeFrameCount(edited)).toBe(UNITS * SEGMENT_FPS);
+
+    // Unit 1's masks (indices 1, 5, 9, ...) are on at 1.5s; unit 0's are off.
+    const origFrame = await extractFrameRgb(originalPath, 1.5);
+    const editFrame = await extractFrameRgb(edited, 1.5);
+    expect(meanRegionDiff(origFrame, editFrame, masks[5])).toBeGreaterThan(1.5);
+    expect(pixelationUniformity(editFrame, masks[5])).toBeGreaterThan(0.85);
+    expect(meanRegionDiff(origFrame, editFrame, masks[4])).toBeLessThan(1.0);
+  }, 60_000);
+
   it("combines cuts and masks correctly", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lookout-mask-c-"));
     // Cut unit 0, keep units 1..4 (3 units = 90 frames), mask unit 1

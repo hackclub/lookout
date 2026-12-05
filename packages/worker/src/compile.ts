@@ -231,7 +231,7 @@ async function verifyVideo(
       "csv=p=0",
       filePath,
     ],
-    { timeout: 60_000 },
+    { timeout: 60_000, killSignal: "SIGKILL" },
   );
 
   const frameCount = parseInt(frameCountStr.trim(), 10);
@@ -312,7 +312,7 @@ async function extractThumbnail(
       "-y",
       thumbnailPath,
     ],
-    { timeout: 30_000 },
+    { timeout: 30_000, killSignal: "SIGKILL" },
   );
 }
 
@@ -705,7 +705,7 @@ export async function compileTimelapse(sessionId: string): Promise<{
           "-y",
           originalPath,
         ],
-        { timeout: ASSEMBLE_TIMEOUT_MS },
+        { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
       );
       originalSize = await verifyVideo(
         originalPath,
@@ -736,7 +736,7 @@ export async function compileTimelapse(sessionId: string): Promise<{
           "-y",
           originalPath,
         ],
-        { timeout: ASSEMBLE_TIMEOUT_MS },
+        { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
       );
       originalSize = await verifyVideo(
         originalPath,
@@ -1086,7 +1086,7 @@ async function buildPublishFromUnits(
         "-y",
         outPath,
       ],
-      { timeout: ASSEMBLE_TIMEOUT_MS },
+      { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
     const size = await verifyVideo(
       outPath,
@@ -1115,7 +1115,7 @@ async function buildPublishFromUnits(
         "-y",
         outPath,
       ],
-      { timeout: ASSEMBLE_TIMEOUT_MS },
+      { timeout: ASSEMBLE_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
     const size = await verifyVideo(
       outPath,
