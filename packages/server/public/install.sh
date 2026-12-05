@@ -467,8 +467,11 @@ main() {
   BEFORE=$(installed_version)
   confirm
 
-  # Ask for the password once, up front, rather than between steps.
-  if [ "$SUDO" = sudo ]; then sudo -v; fi
+  # Ask for the password once, up front, rather than between steps. Try
+  # without a password first: `sudo -v` alone prompts even with NOPASSWD
+  # unless every sudoers entry for the user has it (verifypw=all), and the
+  # distro's stock `%sudo ALL=(ALL) ALL` line usually doesn't.
+  if [ "$SUDO" = sudo ] && ! sudo -n true 2>/dev/null; then sudo -v; fi
 
   key=$(mktemp)
   trap 'rm -f "$key"' EXIT
