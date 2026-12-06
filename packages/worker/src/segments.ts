@@ -703,10 +703,18 @@ export async function cutVideoToKeptRanges(
   const keepExpr = keptRanges
     .map((r) => `(gte(n\\,${r.start * fps})*lt(n\\,${r.end * fps}))`)
     .join("+");
+  // `-reinit_filter 0`: `n` and `N` count frames since the filter graph was
+  // last built, and ffmpeg 9 rebuilds it whenever a frame's properties
+  // change, chroma_location included. Originals mix `center` and `left`
+  // between segments, so mid-stream the counters restarted at 0: `select`
+  // kept the wrong frames, `setpts` stacked timestamps, and every re-encoded
+  // edit failed its frame count check (240 → 200). An original is our own
+  // uniform-size H.264, so there is nothing a rebuild would need to adapt to.
   if (!hasMasks) {
     await execFileAsync(
       "ffmpeg",
       [
+        "-reinit_filter", "0",
         "-i", originalPath,
         "-vf", `select='${keepExpr}',setpts=N/(${fps}*TB)`,
         "-r", String(fps),
@@ -770,6 +778,7 @@ export async function cutVideoToKeptRanges(
       "ffmpeg",
       [
         "-threads", "0",
+        "-reinit_filter", "0",
         "-i", originalPath,
         "-filter_complex", filterParts.join(";"),
         "-map", "[vout]",

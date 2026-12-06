@@ -292,3 +292,73 @@ describe.skipIf(!ffmpegAvailable)("cutVideoToKeptRanges — legacy 30fps origina
     expect(Math.abs(frames - 3 * LEGACY_FPS)).toBeLessThanOrEqual(1);
   }, 180_000);
 });
+
+describe.skipIf(!ffmpegAvailable)("cutVideoToKeptRanges — mixed chroma_location", () => {
+  let tmpDir: string;
+  let mixedPath: string;
+
+  beforeAll(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "lookout-cut-chroma-"));
+    // Real originals mix segments tagged chroma_location=center and =left.
+    // ffmpeg 9 rebuilds the filter graph when that tag changes mid-stream,
+    // which restarts the `n`/`N` counters the re-encode path selects and
+    // retimes by (2026-12-06: 240 frames in, 200 out).
+    const parts: string[] = [];
+    // x264 chromaloc: 0 = left, 1 = center.
+    for (const [i, loc] of [1, 0, 0, 1, 0, 0].entries()) {
+      const part = path.join(tmpDir, `part_${i}.ts`);
+      await execFileAsync(
+        "ffmpeg",
+        [
+          "-f", "lavfi",
+          "-i", `testsrc2=size=640x360:rate=${SEGMENT_FPS}:duration=1`,
+          "-c:v", "libx264",
+          "-pix_fmt", "yuv420p",
+          "-g", String(SEGMENT_FPS),
+          "-keyint_min", String(SEGMENT_FPS),
+          "-sc_threshold", "0",
+          "-x264-params", `open-gop=0:chromaloc=${loc}`,
+          "-f", "mpegts",
+          "-y", part,
+        ],
+        { timeout: 60_000 },
+      );
+      parts.push(part);
+    }
+    const listPath = path.join(tmpDir, "parts.txt");
+    await fs.writeFile(listPath, parts.map((p) => `file '${p}'`).join("\n") + "\n");
+    mixedPath = path.join(tmpDir, "mixed.mp4");
+    await execFileAsync(
+      "ffmpeg",
+      ["-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", "-y", mixedPath],
+      { timeout: 60_000 },
+    );
+    expect(await probeFrameCount(mixedPath)).toBe(UNITS * SEGMENT_FPS);
+  }, 300_000);
+
+  it("re-encode keeps every kept frame across chroma_location changes", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lookout-cut-chroma-a-"));
+    const edited = await cutVideoToKeptRanges(
+      dir,
+      mixedPath,
+      [
+        { start: 0, end: 2 },
+        { start: 3, end: 6 },
+      ],
+      false,
+    );
+    expect(Math.abs((await probeFrameCount(edited)) - 5 * SEGMENT_FPS)).toBeLessThanOrEqual(1);
+  }, 180_000);
+
+  it("masked re-encode keeps every frame across chroma_location changes", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lookout-cut-chroma-b-"));
+    const edited = await cutVideoToKeptRanges(
+      dir,
+      mixedPath,
+      [{ start: 0, end: UNITS }],
+      false,
+      [{ x: 0.1, y: 0.1, width: 0.5, height: 0.5, startSec: 3, endSec: 4 }],
+    );
+    expect(Math.abs((await probeFrameCount(edited)) - UNITS * SEGMENT_FPS)).toBeLessThanOrEqual(1);
+  }, 180_000);
+});
