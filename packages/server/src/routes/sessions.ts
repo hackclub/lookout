@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { eq, sql, and, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   PutObjectCommand,
@@ -2125,9 +2125,19 @@ export async function sessionRoutes(app: FastifyInstance) {
   // sent with credentials), and programs and third-party pages already embed
   // them via <img>/<video>. `*` also lets a page fetch() or draw them on a
   // canvas without tainting it.
+  //
+  // Errors are never cacheable. Cloudflare caches these URLs, 404s included,
+  // so a request made a moment before the session turned `complete` (a
+  // client polling, a program prefetching) would otherwise keep serving
+  // "not available" from that edge after the video exists, and every viewer
+  // routed there sees a broken thumbnail and an empty player.
   const publicMediaRouteOptions = {
     schema: { params: sessionIdParamSchema },
     config: { cors: { origin: "*" } },
+    onSend: async (_request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+      if (reply.statusCode >= 400) reply.header("Cache-Control", "no-store");
+      return payload;
+    },
   };
 
   app.get<{ Params: { sessionId: string } }>(

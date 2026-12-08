@@ -90,6 +90,17 @@ describe("GET /api/media/:id/video.mp4", () => {
     const r = await app.inject({ method: "GET", url: `/api/media/${id}/video.mp4` });
     expect(r.statusCode).toBe(404);
   });
+
+  it.each(["video.mp4", "thumbnail.jpg"])(
+    "keeps a not-yet-available %s out of the CDN cache",
+    async (file) => {
+      process.env.R2_PUBLIC_DOMAIN = "cdn.example.com";
+      const id = await seedSession({ status: "compiling" });
+      const r = await app.inject({ method: "GET", url: `/api/media/${id}/${file}` });
+      expect(r.statusCode).toBe(404);
+      expect(r.headers["cache-control"]).toBe("no-store");
+    },
+  );
 });
 
 describe("GET /api/media/:id/thumbnail.jpg", () => {
