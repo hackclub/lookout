@@ -10,9 +10,11 @@
  *
  * Requires the test docker postgres on port 5434 (see test/setup.ts).
  */
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { sql } from "drizzle-orm";
+import type { GetObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { buildApp } from "../src/app.js";
 import { db, schema } from "../src/db/index.js";
 
@@ -101,6 +103,45 @@ describe("GET /api/media/:id/video.mp4", () => {
       expect(r.headers["cache-control"]).toBe("no-store");
     },
   );
+});
+
+describe("GET /api/media/:id/download.mp4", () => {
+  function lastPresigned() {
+    const calls = vi.mocked(getSignedUrl).mock.calls;
+    return (calls[calls.length - 1][1] as GetObjectCommand).input;
+  }
+
+  it("presigns an attachment named after ?name=, even with a public domain", async () => {
+    process.env.R2_PUBLIC_DOMAIN = "cdn.example.com";
+    const id = await seedSession();
+    const r = await app.inject({
+      method: "GET",
+      url: `/api/media/${id}/download.mp4?name=${encodeURIComponent("My project.exe")}`,
+    });
+    expect(r.statusCode).toBe(302);
+    expect(r.headers.location).toBe("https://r2.test/fake-upload-url");
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(lastPresigned()).toMatchObject({
+      Key: VIDEO_KEY,
+      ResponseContentType: "video/mp4",
+      ResponseContentDisposition:
+        `attachment; filename="My project.exe.mp4"; filename*=UTF-8''My%20project.exe.mp4`,
+    });
+  });
+
+  it("falls back to a generic name", async () => {
+    const id = await seedSession();
+    const r = await app.inject({ method: "GET", url: `/api/media/${id}/download.mp4` });
+    expect(r.statusCode).toBe(302);
+    expect(lastPresigned().ResponseContentDisposition).toContain(`filename="timelapse.mp4"`);
+  });
+
+  it("404s an unpublished session", async () => {
+    const id = await seedSession({ status: "stopped", videoR2Key: null });
+    const r = await app.inject({ method: "GET", url: `/api/media/${id}/download.mp4` });
+    expect(r.statusCode).toBe(404);
+    expect(r.headers["cache-control"]).toBe("no-store");
+  });
 });
 
 describe("GET /api/media/:id/thumbnail.jpg", () => {

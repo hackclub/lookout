@@ -22,6 +22,7 @@ import {
 import { now } from "../lib/clock.js";
 import { extractJa4 } from "../lib/ja4.js";
 import { sanitizeActivity } from "../lib/activity.js";
+import { attachmentDisposition, downloadFileName } from "../lib/download.js";
 import {
   SCREENSHOT_INTERVAL_MS,
   CLIP_FRAME_INTERVAL_MS,
@@ -2240,6 +2241,58 @@ export async function sessionRoutes(app: FastifyInstance) {
       const url = await getSignedUrl(r2Client, new GetObjectCommand({
         Bucket: R2_BUCKET,
         Key: session.videoR2Key,
+      }), { expiresIn: 3600 });
+      return reply.redirect(url);
+    },
+  );
+
+  // The same video, saved to disk instead of played: `?name=` becomes the
+  // file name (see lib/download.ts for what it may contain). A plain <a>
+  // can't do this itself, because browsers ignore `download` on another
+  // origin's URL, and fetching the whole video into the page first is slow.
+  //
+  // Always presigned, never the public domain: Cloudflare only honours
+  // `response-content-disposition` on the signed r2.cloudflarestorage.com
+  // endpoint. A separate path rather than a query on video.mp4 keeps these
+  // redirects apart from the player's cached ones, and no-store keeps a
+  // caller-chosen name out of the CDN.
+  app.get<{ Params: { sessionId: string }; Querystring: { name?: string } }>(
+    "/api/media/:sessionId/download.mp4",
+    {
+      ...publicMediaRouteOptions,
+      schema: {
+        ...publicMediaRouteOptions.schema,
+        querystring: {
+          type: "object",
+          properties: { name: { type: "string", maxLength: 1000 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const rl = checkGenericRateLimit("media-download", request.params.sessionId, 30);
+      if (!rl.allowed) {
+        reply.header("Retry-After", String(Math.ceil((rl.retryAfterMs ?? 60_000) / 1000)));
+        return reply.code(429).send({ error: "Rate limit exceeded" });
+      }
+
+      const session = await db.query.sessions.findFirst({
+        where: and(
+          eq(schema.sessions.id, request.params.sessionId),
+          isNull(schema.sessions.deleteAfter),
+        ),
+      });
+      if (!session || session.status !== "complete" || !session.videoR2Key) {
+        return reply.code(404).send({ error: "Video not available" });
+      }
+
+      reply.header("Cache-Control", "no-store");
+
+      const { GetObjectCommand } = await import("@aws-sdk/client-s3");
+      const url = await getSignedUrl(r2Client, new GetObjectCommand({
+        Bucket: R2_BUCKET,
+        Key: session.videoR2Key,
+        ResponseContentDisposition: attachmentDisposition(downloadFileName(request.query.name)),
+        ResponseContentType: "video/mp4",
       }), { expiresIn: 3600 });
       return reply.redirect(url);
     },
