@@ -222,6 +222,17 @@ jobs:
         working-directory: clients/native
         run: cargo build --release -p lookout-native --target ${{ matrix.target }}
 
+      # lookout.exe is its own installer: it must start on a Windows with no
+      # Visual C++ Redistributable, so the CRT is linked statically
+      # (clients/native/.cargo/config.toml) and this gate keeps that true —
+      # a dependency compiled with the default /MD would bring
+      # VCRUNTIME140(_1).dll back and Lookout-Setup.exe would die with
+      # "The code execution cannot proceed" before drawing anything.
+      - name: Verify the Windows CRT is static
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python scripts/verify-windows-exe.py clients/native/target/${{ matrix.target }}/release/lookout.exe
+
       # Azure Artifact Signing. sign.cmd signs lookout.exe, which is also the installer (src/installer/).
       - name: Configure Windows code signing
         if: (startsWith(github.ref, 'refs/tags/v') || inputs.sign) && runner.os == 'Windows'

@@ -1,0 +1,16 @@
+# `lookout.exe` is its own installer (src/installer/): one file, no DLLs
+# beside it, that must start on a clean Windows with no Visual C++
+# Redistributable. Rust's MSVC targets link the CRT dynamically by default,
+# which imports VCRUNTIME140.dll (and VCRUNTIME140_1.dll) and dies with
+# "The code execution cannot proceed" before main — exactly what a
+# double-clicked Lookout-Setup.exe did on 0.4.x machines without the
+# redistributable. Statically linking the CRT (/MT) drops those imports; the
+# Universal CRT (api-ms-win-crt-*) stays dynamic because Windows ships it.
+# scripts/verify-windows-exe.py gates the release build on this.
+# The cc crate follows along: build scripts see crt-static and compile their
+# C (sqlite, ring) with /MT too.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
