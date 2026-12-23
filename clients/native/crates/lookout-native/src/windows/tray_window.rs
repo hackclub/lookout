@@ -111,6 +111,13 @@ impl TrayApp {
             // Hide on blur, like the Tauri popup.
             cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
+                    // On macOS, mouse-down on the menu-bar item resigns key
+                    // before the button's action fires on mouse-up; hiding
+                    // here would make the toggle callback reopen the popup.
+                    #[cfg(target_os = "macos")]
+                    if crate::platform::tray::is_mouse_in_item() {
+                        return;
+                    }
                     cx.defer(hide);
                 }
             }),
@@ -123,8 +130,11 @@ impl TrayApp {
         let _outside = {
             let (tx, rx) = flume::bounded::<()>(1);
             let task = cx.spawn(async move |_, cx| {
-                if rx.recv_async().await.is_ok() {
-                    let _ = cx.update(|cx| hide(cx));
+                while rx.recv_async().await.is_ok() {
+                    if !crate::platform::tray::is_mouse_in_item() {
+                        let _ = cx.update(|cx| hide(cx));
+                        break;
+                    }
                 }
             });
             (outside_click::Monitor::new(tx), task)
