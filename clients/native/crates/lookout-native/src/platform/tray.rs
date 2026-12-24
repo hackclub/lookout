@@ -65,6 +65,14 @@ pub fn tooltip(text: &str, paused: bool) -> String {
     if paused { format!("Lookout — paused at {text}") } else { format!("Lookout — {text} recorded") }
 }
 
+/// macOS: whether the mouse pointer is currently inside the menu-bar item's
+/// screen rect. Used to stop blur / outside-click dismissal from racing the
+/// button's click-to-toggle action (which fires on mouse-up).
+#[cfg(target_os = "macos")]
+pub fn is_mouse_in_item() -> bool {
+    imp::is_mouse_in_item()
+}
+
 // ── Linux: GNOME pill (D-Bus) + StatusNotifierItem ─────────────────────
 
 #[cfg(target_os = "linux")]
@@ -449,6 +457,11 @@ mod imp {
         fn lookout_tray_show(text: *const c_char, icon: *const u8, icon_len: i32);
         fn lookout_tray_update(text: *const c_char, paused: i32);
         fn lookout_tray_hide();
+        fn lookout_tray_contains_mouse() -> i32;
+    }
+
+    pub fn is_mouse_in_item() -> bool {
+        unsafe { lookout_tray_contains_mouse() != 0 }
     }
 
     static TX: OnceLock<flume::Sender<TrayAction>> = OnceLock::new();

@@ -138,6 +138,11 @@ final class TrayController: NSObject {
         button.setAccessibilityHelp("Shows the recording controls")
     }
 
+    func containsMouse() -> Bool {
+        guard let window = item?.button?.window else { return false }
+        return window.frame.contains(NSEvent.mouseLocation)
+    }
+
     func hide() {
         if let item = item {
             NSStatusBar.system.removeStatusItem(item)
@@ -189,6 +194,12 @@ public func lookoutTrayUpdate(_ text: UnsafePointer<CChar>, _ paused: Int32) {
         }
         TrayController.shared.describe(s, paused: p)
     }
+}
+
+@_cdecl("lookout_tray_contains_mouse")
+public func lookoutTrayContainsMouse() -> Int32 {
+    guard #available(macOS 10.15, *) else { return 0 }
+    return TrayController.shared.containsMouse() ? 1 : 0
 }
 
 @_cdecl("lookout_tray_hide")
