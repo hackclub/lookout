@@ -45,7 +45,7 @@
     "@phosphor-icons/react": "^2.1.10",
     "@squircle-js/react": "^1.3.0",
     "@videojs/react": "^10.0.1",
-    "motion": "^14.1.0",
+    "motion": "^15.0.3",
     "mp4-muxer": "^5.2.2",
     "@lookout/wasm": "*"
   },
